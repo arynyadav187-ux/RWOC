@@ -17,13 +17,15 @@ import (
 // ============================================================================
 
 // CreateSubmission creates a new documentation submission
-func (h *SubmissionHandler) CreateSubmission(w http.ResponseWriter, r *http.Request) {
-	// Get eventId from context
-	eventID, ok := middleware.GetEventIDFromContext(r.Context())
-	if !ok {
-		respondError(w, http.StatusBadRequest, "Event context not found")
-		return
+func ownSubmission(w http.ResponseWriter, r *http.Request, id primitive.ObjectID) (*models.Submission, bool) {
+	teamID, ok := middleware.GetTeamIDFromContext(r.Context())
+	sub, err := models.GetSubmission(r.Context(), id)
+	if !ok || err != nil || sub.TeamID != teamID {
+		respondError(w, http.StatusNotFound, "Submission not found")
+		return nil, false
 	}
+	return sub, true
+}
 
 	// Get teamId from context (if authenticated as team)
 	teamID, _ := middleware.GetTeamIDFromContext(r.Context())
@@ -71,19 +73,15 @@ func (h *SubmissionHandler) CreateSubmission(w http.ResponseWriter, r *http.Requ
 
 // GetSubmissionByID returns a submission by ID
 func (h *SubmissionHandler) GetSubmissionByID(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := primitive.ObjectIDFromHex(idStr)
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
 	if err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid submission ID")
 		return
 	}
-
-	sub, err := models.GetSubmission(r.Context(), id)
-	if err != nil {
-		respondError(w, http.StatusNotFound, "Submission not found")
+	sub, ok := ownSubmission(w, r, id)
+	if !ok {
 		return
 	}
-
 	respondSuccess(w, http.StatusOK, sub, "")
 }
 
@@ -96,16 +94,11 @@ func (h *SubmissionHandler) GetTeamSubmission(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	teamIDStr := r.URL.Query().Get("teamId")
-	teamID, err := primitive.ObjectIDFromHex(teamIDStr)
-	if err != nil {
-		// Fallback to context if teamId not in query
-		teamID, ok = middleware.GetTeamIDFromContext(r.Context())
-		if !ok {
-			respondError(w, http.StatusBadRequest, "Invalid or missing teamId")
-			return
-		}
-	}
+	teamID, ok := middleware.GetTeamIDFromContext(r.Context())
+if !ok {
+	respondError(w, http.StatusUnauthorized, "Authentication required")
+	return
+}
 
 	sub, err := models.GetTeamSubmission(r.Context(), eventID, teamID)
 	if err != nil {
@@ -124,7 +117,14 @@ func (h *SubmissionHandler) UpdateSubmissionHandler(w http.ResponseWriter, r *ht
 		respondError(w, http.StatusBadRequest, "Invalid submission ID")
 		return
 	}
-
+existing, ok := ownSubmission(w, r, id)
+if !ok {
+	return
+}
+if existing.Status != models.SubmissionDraft && existing.Status != models.SubmissionRejected {
+	respondError(w, http.StatusConflict, "This submission can no longer be edited")
+	return
+}
 	var update map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 		respondError(w, http.StatusBadRequest, "Invalid request body")
@@ -164,7 +164,9 @@ func (h *SubmissionHandler) SubmitForReviewHandler(w http.ResponseWriter, r *htt
 		respondError(w, http.StatusBadRequest, "Invalid submission ID")
 		return
 	}
-
+if _, ok := ownSubmission(w, r, id); !ok {
+	return
+}
 	if err := models.SubmitForReview(r.Context(), id); err != nil {
 		slog.Error("Submission for review failed", "id", id, "error", err)
 		respondError(w, http.StatusInternalServerError, "Failed to submit for review")
