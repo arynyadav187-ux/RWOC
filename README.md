@@ -2,4 +2,4 @@
 
 To start use :
 
-`npm start`
+`npm s
